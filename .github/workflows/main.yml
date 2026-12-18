@@ -167,8 +167,11 @@ jobs:
         if: ${{ startsWith(matrix.rid, 'osx-') }}
         working-directory: YoutubeDownloader/bin/publish
         run: |
+          # Every file in Contents/MacOS counts as nested code and must be signed before the bundle
+          find YoutubeDownloader.app/Contents/MacOS -type f ! -path "*/Contents/MacOS/YoutubeDownloader" -print0 \
+            | xargs -0 codesign --force --sign - --timestamp=none
           codesign --force --sign - --timestamp=none YoutubeDownloader.app
-          codesign --verify --strict --verbose=2 YoutubeDownloader.app
+          codesign --verify --deep --strict --verbose=2 YoutubeDownloader.app
           codesign --display --verbose=2 YoutubeDownloader.app
 
       - name: Verify package
@@ -183,12 +186,18 @@ jobs:
         working-directory: YoutubeDownloader/bin/publish
         run: 7z a -tzip "../../../$env:PACKAGE_NAME.zip" .
 
-      - name: Create package (Unix)
-        if: ${{ !startsWith(matrix.rid, 'win-') }}
+      - name: Create package (Linux)
+        if: ${{ startsWith(matrix.rid, 'linux-') }}
         # Change into the publish directory to avoid including the directory itself in the archive.
         # The archive is created here, rather than on another runner, to keep executable permissions.
         working-directory: YoutubeDownloader/bin/publish
         run: zip -r -y "../../../$PACKAGE_NAME.zip" .
+
+      # ditto keeps the code signatures of non-executable files, which are stored in extended
+      # attributes; Finder (Archive Utility) restores them when the archive is opened
+      - name: Create package (macOS)
+        if: ${{ startsWith(matrix.rid, 'osx-') }}
+        run: ditto -c -k --sequesterRsrc YoutubeDownloader/bin/publish "$PACKAGE_NAME.zip"
 
       - name: Start packaged macOS app
         if: ${{ startsWith(matrix.rid, 'osx-') }}
@@ -201,10 +210,11 @@ jobs:
           smoke_dir="$RUNNER_TEMP/macos-smoke"
           rm -rf "$smoke_dir"
           mkdir -p "$smoke_dir/data"
-          unzip -q "$PACKAGE_NAME.zip" -d "$smoke_dir/package"
+          # Extract the same way Finder does
+          ditto -x -k "$PACKAGE_NAME.zip" "$smoke_dir/package"
 
           # The bundle signature must survive the archive round trip
-          codesign --verify --strict --verbose=2 "$smoke_dir/package/YoutubeDownloader.app"
+          codesign --verify --deep --strict --verbose=2 "$smoke_dir/package/YoutubeDownloader.app"
 
           export YOUTUBEDOWNLOADER_SETTINGS_PATH="$smoke_dir/data/"
           export YOUTUBEDOWNLOADER_ALLOW_AUTO_UPDATE=false
