@@ -2,6 +2,11 @@ name: main
 
 on:
   workflow_dispatch:
+    inputs:
+      release:
+        description: Version to release from the selected branch (e.g. 1.18.0); leave empty for a CI build
+        required: false
+        type: string
   push:
     branches:
       - master
@@ -12,6 +17,8 @@ on:
       - master
 
 env:
+  # Set when a version tag is pushed or a release is requested manually
+  RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release || '' }}
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: true
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: true
@@ -127,9 +134,13 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
 
       - name: Publish app
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ env.RELEASE_VERSION || format('999.9.9-ci-{0}', github.sha) }}
         run: >
+          [[ "$PACKAGE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid version: $PACKAGE_VERSION"; exit 1; } &&
           dotnet publish YoutubeDownloader
-          -p:Version=${{ github.ref_type == 'tag' && github.ref_name || format('999.9.9-ci-{0}', github.sha) }}
+          -p:Version="$PACKAGE_VERSION"
           -p:CSharpier_Bypass=true
           -p:DownloadFFmpeg=${{ matrix.bundle-ffmpeg }}
           --output YoutubeDownloader/bin/publish
@@ -239,7 +250,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: ${{ github.ref_type == 'tag' }}
+    if: ${{ github.ref_type == 'tag' || inputs.release != '' }}
 
     needs:
       - format
@@ -254,6 +265,13 @@ jobs:
       contents: write
 
     steps:
+      - name: Validate version
+        run: |
+          if ! [[ "$RELEASE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid release version: $RELEASE_VERSION"
+            exit 1
+          fi
+
       - name: Checkout release notes
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -274,7 +292,7 @@ jobs:
 
       - name: Extract release notes
         run: |
-          awk -v version="## ${{ github.ref_name }}" '
+          awk -v version="## $RELEASE_VERSION" '
             $0 == version { found = 1; next }
             found && /^## / { exit }
             found { print }
@@ -289,19 +307,20 @@ jobs:
       - name: Create release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Creates the tag on the built commit when it does not exist yet
         run: >
-          gh release create ${{ github.ref_name }}
+          gh release create "$RELEASE_VERSION"
           --repo ${{ github.event.repository.full_name }}
-          --title ${{ github.ref_name }}
+          --target ${{ github.sha }}
+          --title "$RELEASE_VERSION"
           --notes-file release-notes.md
           --draft
-          --verify-tag
 
       - name: Upload release assets
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >
-          gh release upload ${{ github.ref_name }}
+          gh release upload "$RELEASE_VERSION"
           dist/*
           --repo ${{ github.event.repository.full_name }}
 
@@ -309,7 +328,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >
-          gh release edit ${{ github.ref_name }}
+          gh release edit "$RELEASE_VERSION"
           --repo ${{ github.event.repository.full_name }}
           --draft=false
           --latest
@@ -333,7 +352,7 @@ jobs:
             Content-Type: application/json; charset=UTF-8
           body: |
             {
-              "avatar_url": "https://raw.githubusercontent.com/${{ github.event.repository.full_name }}/${{ github.ref_name }}/favicon.png",
-              "content": "[**${{ github.event.repository.name }}**](<${{ github.event.repository.html_url }}>) v${{ github.ref_name }} has been released!"
+              "avatar_url": "https://raw.githubusercontent.com/${{ github.event.repository.full_name }}/${{ env.RELEASE_VERSION }}/favicon.png",
+              "content": "[**${{ github.event.repository.name }}**](<${{ github.event.repository.html_url }}>) v${{ env.RELEASE_VERSION }} has been released!"
             }
           retry-count: 5
